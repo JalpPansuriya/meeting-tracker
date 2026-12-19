@@ -1,6 +1,8 @@
 "use client";
 
+import { formatFullDate } from "@/lib/due";
 import type { Meeting } from "@/lib/types";
+import { ChevronDownIcon } from "./icons";
 
 interface SummaryProps {
   meeting: Meeting;
@@ -20,13 +22,13 @@ function InsightList({
   if (items.length === 0) return null;
   return (
     <div>
-      <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+      <h4 className="mb-1.5 text-2xs font-semibold uppercase tracking-[0.09em] text-muted">
         {label}
       </h4>
       <ul className="space-y-1">
         {items.map((item, i) => (
-          <li key={i} className="flex gap-2 text-[13px] leading-relaxed text-stone-700">
-            <span className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+          <li key={i} className="flex gap-2 text-sm leading-relaxed text-ink-soft">
+            <span className={`mt-[7px] h-1 w-1 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
             <span>{item}</span>
           </li>
         ))}
@@ -47,47 +49,44 @@ export function Summary({ meeting, open, onToggle }: SummaryProps) {
   if (!hasInsights) return null;
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
+    <section className="border-y border-line">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-stone-50"
+        className="flex min-h-11 w-full items-center gap-3 py-3 text-left"
       >
-        <span className="min-w-0">
-          <span className="block text-xs font-semibold uppercase tracking-wider text-stone-500">
-            Meeting summary
-          </span>
-          <span className="mt-0.5 block truncate text-[13px] font-medium text-stone-800">
-            {meeting.title}
-          </span>
+        <span className="shrink-0 font-serif text-md font-medium text-ink">
+          Meeting brief
         </span>
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.8}
-          className={`h-4 w-4 shrink-0 text-stone-400 transition-transform ${open ? "rotate-180" : ""}`}
-          aria-hidden="true"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
-        </svg>
+        <span className="min-w-0 flex-1 truncate font-serif text-md italic text-ink-soft">
+          {meeting.title}
+        </span>
+        <span className="hidden shrink-0 text-xs tabular-nums text-muted sm:inline">
+          {formatFullDate(meeting.occurredOn)}
+        </span>
+        <ChevronDownIcon
+          className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ease-out ${open ? "rotate-180" : ""}`}
+        />
       </button>
 
       {open && (
-        <div className="space-y-4 border-t border-stone-100 px-4 py-4">
+        <div className="animate-fade pb-5 pt-1">
           {summary && (
-            <p className="text-[13px] leading-relaxed text-stone-700">{summary}</p>
+            <p className="max-w-[68ch] text-sm leading-relaxed text-ink-soft">{summary}</p>
           )}
-          <InsightList label="Decisions" items={decisions} dotClass="bg-indigo-500" />
-          <InsightList label="Open questions" items={questions} dotClass="bg-amber-500" />
-          <InsightList label="References" items={references} dotClass="bg-stone-400" />
 
-          <details className="group/notes text-xs text-stone-500">
-            <summary className="cursor-pointer select-none font-medium text-stone-500 hover:text-stone-700">
+          <div className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-3">
+            <InsightList label="Decisions" items={decisions} dotClass="bg-ink-soft" />
+            <InsightList label="Open questions" items={questions} dotClass="bg-muted" />
+            <InsightList label="References" items={references} dotClass="bg-line-strong" />
+          </div>
+
+          <details className="mt-4 text-xs text-muted">
+            <summary className="inline-flex min-h-8 cursor-pointer select-none items-center font-medium text-muted transition-colors duration-150 ease-out hover:text-ink">
               Original notes
             </summary>
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-stone-50 p-3 font-sans text-[12px] leading-relaxed text-stone-600">
+            <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-sm border border-line bg-paper p-3 font-sans text-xs leading-relaxed text-ink-soft">
               {meeting.rawNotes}
             </pre>
           </details>

@@ -1,37 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Board } from "./Board";
-import { Summary } from "./Summary";
 import { todayISO } from "@/lib/deadline";
 import { EMPTY_STATE, localRepository } from "@/lib/repo";
 import { SAMPLE_NOTES } from "@/lib/sample";
 import type { ExtractResponse, Task, TrackerState } from "@/lib/types";
+import { Board } from "./Board";
+import { NotesPanel } from "./NotesPanel";
+import { Summary } from "./Summary";
+import { ThemeToggle } from "./ThemeToggle";
 
-function Spinner() {
-  return (
-    <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
-      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function CheckIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} className="h-4.5 w-4.5" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5" aria-hidden="true">
-      <path strokeLinecap="round" d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
+const PROGRESS_LABELS = ["Reading notes", "Finding owners", "Resolving dates"];
 
 export function Tracker() {
   const [state, setState] = useState<TrackerState>(EMPTY_STATE);
@@ -40,17 +19,27 @@ export function Tracker() {
   const [notes, setNotes] = useState("");
   const [meetingTitle, setMeetingTitle] = useState("");
   const [meetingDate, setMeetingDate] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(true);
+  const [extracting, setExtracting] = useState(false);
+  const [progressIndex, setProgressIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const [activeMeetingId, setActiveMeetingId] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(true);
 
+  const [announcement, setAnnouncement] = useState("");
+  const [deleted, setDeleted] = useState<{ task: Task } | null>(null);
+  const [newTaskId, setNewTaskId] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     void localRepository.load().then((loaded) => {
       if (cancelled) return;
-      if (loaded) setState(loaded);
+      if (loaded && (loaded.meetings.length > 0 || loaded.tasks.length > 0)) {
+        setState(loaded);
+        setNotesOpen(loaded.tasks.length === 0 || loaded.meetings.length === 0);
+      }
       setMeetingDate((current) => current || todayISO());
       setHydrated(true);
     });
@@ -67,22 +56,55 @@ export function Tracker() {
     return () => clearTimeout(timer);
   }, [state, hydrated]);
 
-  const openCount = state.tasks.filter((t) => t.status !== "done").length;
-  const doneCount = state.tasks.filter((t) => t.status === "done").length;
+  useEffect(() => {
+    if (!extracting) return;
+    const id = setInterval(() => {
+      setProgressIndex((i) => (i + 1) % PROGRESS_LABELS.length);
+    }, 1400);
+    return () => clearInterval(id);
+  }, [extracting]);
 
+  useEffect(() => {
+    if (!deleted) return;
+    const id = setTimeout(() => setDeleted(null), 7000);
+    return () => clearTimeout(id);
+  }, [deleted]);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const id = setTimeout(() => setConfirmClear(false), 4000);
+    return () => clearTimeout(id);
+  }, [confirmClear]);
+
+  const announce = useCallback((message: string) => setAnnouncement(message), []);
+
+  const hasTasks = state.tasks.length > 0;
   const activeMeeting =
     (activeMeetingId
       ? state.meetings.find((m) => m.id === activeMeetingId)
-      : state.meetings[0]) ?? null;
+      : undefined) ??
+    state.meetings[0] ??
+    null;
+
+  const showSlim = extracting || !notesOpen;
+  const slimTitle = activeMeeting?.title ?? "Meeting notes";
+  const slimDate = activeMeeting?.occurredOn ?? meetingDate;
+  const slimTaskCount = activeMeeting
+    ? state.tasks.filter((t) => t.meetingId === activeMeeting.id).length
+    : null;
 
   async function handleExtract() {
     const trimmed = notes.trim();
     if (!trimmed) {
       setError("Paste or type some meeting notes first.");
+      announce("No notes to extract. Paste or type some meeting notes first.");
       return;
     }
-    setBusy(true);
     setError(null);
+    setProgressIndex(0);
+    setExtracting(true);
+    setNotesOpen(false);
+    setAnnouncement("Reading notes.");
     try {
       const response = await fetch("/api/extract", {
         method: "POST",
@@ -110,14 +132,23 @@ export function Tracker() {
       setSummaryOpen(true);
       setNotes("");
       setMeetingTitle("");
+      setNotesOpen(false);
+      const count = result.tasks.length;
+      setAnnouncement(
+        count === 0
+          ? `No tasks found in ${result.meeting.title}. Your notes are kept — add tasks manually.`
+          : `Extracted ${count} ${count === 1 ? "task" : "tasks"} from ${result.meeting.title}.`,
+      );
     } catch (err) {
-      setError(
+      const message =
         err instanceof Error
           ? err.message
-          : "Extraction failed. Your notes are still in the box — try again.",
-      );
+          : "Extraction failed. Your notes are still in the box — try again.";
+      setError(message);
+      setNotesOpen(true);
+      setAnnouncement(`Extraction failed. ${message}`);
     } finally {
-      setBusy(false);
+      setExtracting(false);
     }
   }
 
@@ -132,12 +163,25 @@ export function Tracker() {
     }));
   }, []);
 
-  const handleTaskDelete = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.filter((task) => task.id !== id),
-    }));
-  }, []);
+  function handleTaskDelete(id: string) {
+    const target = state.tasks.find((t) => t.id === id);
+    if (!target) return;
+    setState((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
+    if (newTaskId === id) setNewTaskId(null);
+    if (target.title.trim()) setDeleted({ task: target });
+  }
+
+  function handleUndo() {
+    if (!deleted) return;
+    const task = deleted.task;
+    setState((prev) =>
+      prev.tasks.some((t) => t.id === task.id)
+        ? prev
+        : { ...prev, tasks: [task, ...prev.tasks] },
+    );
+    setDeleted(null);
+    setAnnouncement(`Restored “${task.title.trim() || "Untitled task"}”.`);
+  }
 
   function handleAddTask() {
     const now = new Date().toISOString();
@@ -155,14 +199,25 @@ export function Tracker() {
       updatedAt: now,
     };
     setState((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
+    setNotesOpen(false);
+    setNewTaskId(task.id);
+    setAnnouncement("New task added to To do. Type a title and press Enter to save.");
   }
 
-  async function handleClearAll() {
-    if (!window.confirm("Delete all meetings and tasks saved in this browser?")) return;
-    await localRepository.clear();
-    setState(EMPTY_STATE);
-    setActiveMeetingId(null);
-    setError(null);
+  function handleClearClick() {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
+    void localRepository.clear().then(() => {
+      setState(EMPTY_STATE);
+      setActiveMeetingId(null);
+      setNotesOpen(true);
+      setDeleted(null);
+      setNewTaskId(null);
+      setAnnouncement("All tasks and meetings cleared.");
+    });
   }
 
   function handleSample() {
@@ -171,166 +226,112 @@ export function Tracker() {
     setError(null);
   }
 
-  const hasData = state.meetings.length > 0 || state.tasks.length > 0;
+  function handleEditNotes() {
+    setError(null);
+    if (!notes.trim() && activeMeeting) {
+      setNotes(activeMeeting.rawNotes);
+      setMeetingTitle(activeMeeting.title);
+      setMeetingDate(activeMeeting.occurredOn);
+    }
+    setNotesOpen(true);
+  }
+
+  function handleCloseNotes() {
+    setError(null);
+    setNotesOpen(false);
+  }
+
+  function updateNotes(value: string) {
+    setNotes(value);
+    if (error) setError(null);
+  }
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
-      <header className="sticky top-0 z-20 border-b border-stone-200/80 bg-white/85 backdrop-blur">
-        <div className="mx-auto flex h-14 w-full max-w-[1360px] items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm">
-              <CheckIcon />
-            </div>
-            <div className="leading-tight">
-              <h1 className="text-[15px] font-semibold tracking-tight text-stone-900">
-                Meeting Action Tracker
-              </h1>
-              <p className="hidden text-[11px] text-stone-500 sm:block">
-                From meeting notes to owned, dated tasks.
-              </p>
-            </div>
+      <header className="border-b border-line">
+        <div className="mx-auto flex w-full max-w-[1240px] items-center justify-between gap-4 px-5 py-2.5 sm:px-8 sm:py-3">
+          <div className="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-baseline md:gap-5">
+            <span className="whitespace-nowrap font-serif text-lg font-medium leading-tight tracking-[-0.01em] text-ink">
+              Meeting Action Tracker
+            </span>
+            <span className="truncate text-2xs text-muted md:text-xs">
+              From meeting notes to owned, dated tasks.
+            </span>
           </div>
-          {state.tasks.length > 0 && (
-            <div className="flex items-center gap-4 text-xs text-stone-500">
-              <span>
-                <strong className="font-semibold text-stone-800">{openCount}</strong> open
-              </span>
-              <span>
-                <strong className="font-semibold text-stone-800">{doneCount}</strong> completed
-              </span>
-            </div>
-          )}
+          <ThemeToggle />
         </div>
       </header>
 
-      <main className="mx-auto grid w-full max-w-[1360px] flex-1 items-start gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(320px,380px)_minmax(0,1fr)]">
-        <div className="space-y-4">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy) void handleExtract();
-            }}
-            className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm"
-          >
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                Meeting notes
-              </h2>
-              <button
-                type="button"
-                onClick={handleSample}
-                className="text-xs font-medium text-indigo-600 transition hover:text-indigo-700"
-              >
-                Use sample notes
-              </button>
-            </div>
+      {hydrated ? (
+        <main className="mx-auto w-full max-w-[1240px] flex-1 space-y-5 px-5 py-6 sm:px-8 sm:py-8">
+          <NotesPanel
+            mode={showSlim ? "slim" : "expanded"}
+            notes={notes}
+            onNotesChange={updateNotes}
+            title={meetingTitle}
+            onTitleChange={setMeetingTitle}
+            date={meetingDate}
+            onDateChange={setMeetingDate}
+            onExtract={() => void handleExtract()}
+            onSample={handleSample}
+            onEdit={handleEditNotes}
+            onClose={hasTasks ? handleCloseNotes : undefined}
+            busy={extracting}
+            progressLabel={PROGRESS_LABELS[progressIndex]}
+            error={error}
+            slimTitle={slimTitle}
+            slimDate={slimDate}
+            slimTaskCount={slimTaskCount}
+          />
 
-            <div className="mb-2 grid grid-cols-[minmax(0,1fr)_142px] gap-2">
-              <label>
-                <span className="sr-only">Meeting title</span>
-                <input
-                  value={meetingTitle}
-                  onChange={(e) => setMeetingTitle(e.target.value)}
-                  placeholder="Meeting title (optional)"
-                  maxLength={200}
-                  className="w-full rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-indigo-400 focus:bg-white"
-                />
-              </label>
-              <label>
-                <span className="sr-only">Meeting date</span>
-                <input
-                  type="date"
-                  value={meetingDate}
-                  onChange={(e) => setMeetingDate(e.target.value)}
-                  title="Meeting date — used to resolve deadlines like “next Friday”."
-                  className="w-full rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-[5px] text-xs text-stone-800 outline-none transition focus:border-indigo-400 focus:bg-white"
-                />
-              </label>
-            </div>
-
-            <label className="block">
-              <span className="sr-only">Meeting notes</span>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                rows={10}
-                maxLength={20000}
-                placeholder={"Paste meeting notes, minutes or a raw transcript…\n\ne.g. “Priya will update the onboarding copy by Tuesday. Marcus to fix the webhook by next Friday.”"}
-                className="w-full resize-y rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm leading-relaxed text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-indigo-400 focus:bg-white"
-              />
-            </label>
-
-            <button
-              type="submit"
-              disabled={busy}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {busy ? <Spinner /> : null}
-              {busy ? "Extracting tasks…" : "Extract tasks"}
-            </button>
-
-            <p className="mt-2 text-center text-[11px] leading-relaxed text-stone-400">
-              Tasks, owners and deadlines are pulled out for you. Everything stays
-              editable, and a failed run never clears your notes.
-            </p>
-
-            {error && (
-              <div
-                role="alert"
-                className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-700"
-              >
-                {error}
-              </div>
-            )}
-          </form>
-
-          {activeMeeting && (
+          {activeMeeting?.insights && (
             <Summary
               meeting={activeMeeting}
               open={summaryOpen}
               onToggle={() => setSummaryOpen((v) => !v)}
             />
           )}
-        </div>
-
-        <section aria-label="Task board">
-          <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold tracking-tight text-stone-900">
-                Task board
-              </h2>
-              <p className="text-xs text-stone-500">
-                Edit any field inline. Change status to move a task across columns.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleAddTask}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 shadow-sm transition hover:bg-stone-50"
-              >
-                <PlusIcon />
-                Add task
-              </button>
-              {hasData && (
-                <button
-                  type="button"
-                  onClick={() => void handleClearAll()}
-                  className="rounded-lg px-2 py-1.5 text-xs font-medium text-stone-400 transition hover:bg-red-50 hover:text-red-600"
-                >
-                  Clear all
-                </button>
-              )}
-            </div>
-          </div>
 
           <Board
             tasks={state.tasks}
+            extracting={extracting}
+            newTaskId={newTaskId}
+            onNewTaskResolved={() => setNewTaskId(null)}
             onTaskChange={handleTaskChange}
             onTaskDelete={handleTaskDelete}
+            onAddTask={handleAddTask}
+            onAnnounce={announce}
+            onClearAll={handleClearClick}
+            clearConfirm={confirmClear}
           />
-        </section>
-      </main>
+        </main>
+      ) : (
+        <main className="flex-1" aria-busy="true" />
+      )}
+
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
+
+      {deleted && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+          <div
+            role="status"
+            className="animate-rise pointer-events-auto flex max-w-full items-center gap-3 rounded-md border border-line-strong bg-surface py-2 pl-3.5 pr-2 shadow-[0_4px_14px_rgba(34,29,24,0.14)]"
+          >
+            <span className="truncate text-sm text-ink">
+              Deleted “{deleted.task.title.trim() || "Untitled task"}”
+            </span>
+            <button
+              type="button"
+              onClick={handleUndo}
+              className="inline-flex h-8 shrink-0 items-center rounded-sm px-2.5 text-sm font-semibold text-ink underline decoration-line-strong underline-offset-4 transition-colors duration-150 ease-out hover:bg-surface-2 hover:decoration-ink max-md:h-11"
+            >
+              Undo
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
