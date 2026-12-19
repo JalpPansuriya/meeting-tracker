@@ -1,36 +1,73 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Meeting Action Tracker
 
-## Getting Started
+Turns raw meeting notes into owned, dated tasks and tracks them on a three-column board. Built for the TCULES AI Product Engineering internship build assessment.
 
-First, run the development server:
+## What it does
+
+1. Paste meeting notes and pick the meeting date.
+2. One LLM call extracts **tasks** (title, owner, deadline) plus a short **summary, decisions, open questions and references**.
+3. Deadlines like "next Friday" or "25/12" are resolved into dates server-side, anchored to the meeting date.
+4. Tasks land on a board — **To do / In progress / Completed** — where title, owner, deadline and status are editable inline.
+5. Overdue tasks are flagged; low-confidence extractions carry a **Review** badge. Missing owners show as *Unassigned* and missing deadlines are left blank rather than guessed.
+
+## Run locally
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+pnpm install
+cp .env.example .env.local   # then add your GEMINI_API_KEY
+pnpm dev                     # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Production: `pnpm build && pnpm start`. On Vercel, set `GEMINI_API_KEY` in Project Settings → Environment Variables and redeploy.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Architecture
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```
+Browser (paste panel → task board)
+   │ POST /api/extract
+   ▼
+app/api/extract/route.ts   server-only
+   1. validate request (Zod), cap at 20k chars
+   2. lib/gemini.ts → gemini-2.5-flash, JSON responseSchema, temperature 0.2
+   3. validate model output with Zod; one repair retry on failure
+   4. canonicalise owner/title, dedupe, resolve deadline_text → date
+   5. return meeting + tasks
+   ▼
+Browser persists via lib/repo.ts (TrackerRepository → localStorage today)
+```
 
-## Learn More
+Files:
 
-To learn more about Next.js, take a look at the following resources:
+| Path | Role |
+|---|---|
+| `app/api/extract/route.ts` | Extraction endpoint, normalisation, error mapping |
+| `lib/gemini.ts` | Gemini call, prompt, repair retry |
+| `lib/schema.ts` | Zod schemas + Gemini `responseSchema` |
+| `lib/deadline.ts` | Deterministic deadline phrase → `YYYY-MM-DD` resolver, overdue check |
+| `lib/repo.ts` | `TrackerRepository` interface + localStorage implementation |
+| `lib/types.ts` | Shared domain types |
+| `components/Tracker.tsx` | Page state, capture form, persistence, summary |
+| `components/Board.tsx` | Three status columns, sorting by deadline |
+| `components/TaskCard.tsx` | Inline editing of all four fields, badges |
+| `components/Summary.tsx` | Summary, decisions, questions, references, raw notes |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Key decisions
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- **Server-side deadline resolution.** The model returns the phrase (`deadline_text`) verbatim; `lib/deadline.ts` converts it to a date relative to the meeting date. Deterministic, testable, and stops the model inventing dates.
+- **Null over guess.** `owner` and `deadline` are nullable in the data model. Placeholder owners ("TBD", "someone", "team") are normalised to `null`; unresolvable deadline phrases are surfaced to the user ("Notes say 'next sprint' — pick a date") instead of silently dropped or faked.
+- **One LLM call, validated.** A single structured-output call keeps categories mutually consistent. The response is validated with Zod; one repair retry runs with the validation error attached. If both fail, the user gets a clear error and can add tasks manually.
+- **Client notes survive failure.** The textarea is only cleared after a successful response, so nothing is lost if the API or model fails.
+- **Persistence behind an interface.** `TrackerRepository` isolates storage. The deployed app uses localStorage — zero provisioning, instant deploy, works on any host. Replacing the implementation with server calls to Postgres (meetings, tasks, insights, note versions) requires no component changes.
+- **Status dropdown, not drag-and-drop.** Guaranteed to work on/touch/keyboard, no extra dependency; state changes are still visualised as moving between columns.
+- **Task fields are the first-class records.** Insights (summary, decisions, questions, references) are a bonus on the meeting, rendered in a collapsible card alongside the original notes.
 
-## Deploy on Vercel
+## Known limits (honest scope)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- LocalStorage persistence is per-browser; nothing is shared between devices or users. There is no auth.
+- Raw notes are saved inside the meeting record but there is no note editing or version history in this build.
+- Reminders are represented as an overdue badge; no email/WhatsApp delivery.
+- Extraction is capped at 20,000 characters per run.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Scale path
+
+Synchronous extraction is right for this size. It breaks first at two points: long notes exceeding a serverless timeout, and concurrent users saturating the LLM rate limit. Both are solved by writing a `jobs` row before responding and processing it through a queue (e.g. Vercel Queues / QStash / Inngest) with the client polling job status. With Postgres: index `tasks(meeting_id, status)` for the board and `tasks(deadline)` for a daily reminder cron that notifies before deadlines (not on completion). Keep an append-only `note_versions` table and a `user_edited` flag on tasks so re-extraction never overwrites fields a person changed.
